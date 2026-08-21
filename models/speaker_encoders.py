@@ -1,3 +1,4 @@
+import os
 import torch
 import torchaudio
 import librosa
@@ -27,7 +28,9 @@ class ECAPA2SpeakerEncoder16k(nn.Module):
     def __init__(self, device, spk_encoder_ckpt='Jenthe/ECAPA2', half=False):
         super().__init__()
         self.device = device
-        model_file = hf_hub_download(repo_id=spk_encoder_ckpt, filename='ecapa2.pt', cache_dir=None)
+        _local = '/kaggle/input/notebooks/hatrantthanh/freesvc-offline-assets/assets/ckpt/ecapa2.pt'
+        model_file = _local if os.path.exists(_local) else \
+            hf_hub_download(repo_id=spk_encoder_ckpt, filename='ecapa2.pt', cache_dir=None)
         self.speaker_encoder = torch.jit.load(model_file, map_location=device)
         if device == "cuda" and half:
             self.speaker_encoder.half()

@@ -85,8 +85,27 @@ class Trainer:
     def _save(self,net_g,net_d, optim_g, optim_d):
         lr = self.config.train.learning_rate
         tag = f"{self.epoch:05d}_{self.step:07d}"
-        utils.save_checkpoint(net_g, optim_g,lr,self.epoch,os.path.join(self.save_dir,f"G_{tag}.pth"))
-        utils.save_checkpoint(net_d,optim_d,lr,self.epoch,os.path.join(self.save_dir,f"D_{tag}.pth"))
+        utils.save_checkpoint(net_g, optim_g,lr,self.epoch,os.path.join(self.save_dir,f"G_{tag}.pth"), step=self.step)
+        utils.save_checkpoint(net_d,optim_d,lr,self.epoch,os.path.join(self.save_dir,f"D_{tag}.pth"), step=self.step)
+        self._rotate_checkpoints()
+
+    def _rotate_checkpoints(self):
+        keep = int(self.config.train.get("keep_last_n_checkpoints", 0) or 0)
+        if keep <= 0:
+            return
+        import glob, re as _re
+        for prefix in ("G", "D"):
+            files = glob.glob(os.path.join(self.save_dir, f"{prefix}_*.pth"))
+            def step_of(x):
+                m = _re.search(r"_(\d+)\.pth$", x)
+                return int(m.group(1)) if m else -1
+            files.sort(key=step_of)
+            for old_f in files[:-keep]:
+                try:
+                    os.remove(old_f)
+                    self.logger.info(f"Xoa checkpoint cu: {os.path.basename(old_f)}")
+                except OSError as e:
+                    self.logger.warning(f"Khong xoa duoc {old_f}: {e}")
     def _freeze_pretrained_encoders(self,net_g):
         target = unwrap_model(net_g)
         frozen = {}
@@ -537,11 +556,18 @@ class Trainer:
             discriminator_path = utils.latest_checkpoint_path(
                 self.run_dir, "D_*.pth")
             if generator_path is not None and discriminator_path is not None:
-                _, _, _, epoch_str = utils.load_checkpoint(
+                _, _, _, epoch_str, saved_step = utils.load_checkpoint(
                     generator_path, net_g, optim_g)
-                _, _, _, epoch_str = utils.load_checkpoint(
+                _, _, _, epoch_str, _ = utils.load_checkpoint(
                     discriminator_path, net_d, optim_d)
-                self.step = (epoch_str - 1) * len(train_loader)
+                if saved_step is not None:
+                    self.step = saved_step
+                    self.logger.info(f"Resume: step doc tu checkpoint = {self.step}")
+                else:
+                    self.step = (epoch_str - 1) * len(train_loader)
+                    self.logger.warning(
+                        f"Checkpoint KHONG co truong 'step' -> uoc tu epoch = {self.step}. "
+                        f"NEU vua doi batch_size thi con so nay SAI.")
             else:
                 self.logger.info(
                     "No checkpoint found. Starting from scratch...")
@@ -556,6 +582,19 @@ class Trainer:
             epoch_str = 1
 
         self.epoch = int(epoch_str)
+
+        # ExponentialLR voi last_epoch >= 0 doc initial_lr tu param_groups,
+        # ma gia tri do duoc khoi phuc tu checkpoint (lr_decay cu).
+        # Tinh lai theo lr_decay HIEN TAI de doi gamma co tac dung ngay.
+        if self.config.train.resume_training:
+            _lr = (self.config.train.learning_rate
+                   * self.config.train.lr_decay ** (epoch_str - 1))
+            for _opt in (optim_g, optim_d):
+                for _pg in _opt.param_groups:
+                    _pg['lr'] = _lr
+                    _pg['initial_lr'] = _lr / (self.config.train.lr_decay ** (epoch_str - 1))
+            self.logger.info(
+                f"lr tinh lai theo lr_decay={self.config.train.lr_decay}: {_lr:.8f}")
 
         scheduler_g = torch.optim.lr_scheduler.ExponentialLR(
             optim_g, gamma=self.config.train.lr_decay, last_epoch=epoch_str-2)

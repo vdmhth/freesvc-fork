@@ -239,7 +239,7 @@ class SortedSampler(Sampler):
     """
 
     def __init__(self, data, sort_key: Callable = identity):
-        super().__init__(data)
+        super().__init__()
         self.data = data
         self.sort_key = sort_key
         zip_ = [(i, self.sort_key(row)) for i, row in enumerate(self.data)]
@@ -397,7 +397,7 @@ class FeatureAudioSpeakerLoader(torch.utils.data.Dataset):
             os.path.basename(audio_path).replace(".wav", ".spec.pt")
         )
         if os.path.exists(spec_path):
-            spec = torch.load(spec_path)
+            spec = torch.load(spec_path, weights_only=False)
         else:
             spec = mel_processing.spectrogram_torch(audio,
                                                     self.filter_length,
@@ -471,7 +471,7 @@ class FeatureAudioSpeakerLoader(torch.utils.data.Dataset):
                                 "Please run preprocess_content.py to generate content features "
                                 "or set content_feature_dir to None (will compute during training).")
 
-            c = torch.load(c_path).squeeze(0)
+            c = torch.load(c_path, weights_only=False).squeeze(0)
             self.logger.debug(f"Loaded c.shape: {c.shape}")
 
         else:
@@ -493,7 +493,7 @@ class FeatureAudioSpeakerLoader(torch.utils.data.Dataset):
                 os.path.basename(audio_path).replace(".wav", "_pitch.pt")
             ]))
             if os.path.exists(pitch_path):
-                pitch = torch.load(pitch_path).squeeze().numpy()
+                pitch = torch.load(pitch_path, weights_only=False).squeeze().numpy()
                 # Clip to avoid negative values
                 pitch = np.clip(pitch, 0, 800)
                 self.logger.debug(f"Loaded pitch.shape: {pitch.shape}")

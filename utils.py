@@ -57,7 +57,7 @@ class HParams():
     return getattr(self, key, default)
 
 def get_cmodel(rank, checkpoint_path="wavlm/WavLM-Large.pt"):
-    checkpoint = torch.load(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, weights_only=False)
     cfg = WavLMConfig(checkpoint['cfg'])
     cmodel = WavLM(cfg).cuda(rank)
     cmodel.load_state_dict(checkpoint['model'])
@@ -77,7 +77,7 @@ def get_vocoder(rank, config="models/hifigan/config.json", ckpt="models/hifigan/
         config = json.load(f)
     config = hifigan.AttrDict(config)
     vocoder = hifigan.Generator(config)
-    ckpt = torch.load(ckpt)
+    ckpt = torch.load(ckpt, weights_only=False)
     vocoder.load_state_dict(ckpt["generator"])
     vocoder.eval()
     vocoder.remove_weight_norm()
@@ -101,7 +101,7 @@ def stretch(mel, width):  # 0.5-2
 def load_weights(model, checkpoint_path, strict=False):
     from collections import Counter
 
-    checkpoint = torch.load(checkpoint_path, map_location='cpu')
+    checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
     saved = checkpoint.get('model', checkpoint)
     saved = {(k[7:] if k.startswith('module.') else k): v for k, v in saved.items()}
 
@@ -131,12 +131,13 @@ def load_weights(model, checkpoint_path, strict=False):
 
 def load_checkpoint(checkpoint_path, model, optimizer=None, strict=False):
     assert os.path.isfile(checkpoint_path)
-    checkpoint_dict = torch.load(checkpoint_path, map_location='cpu')
+    checkpoint_dict = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
     if 'epoch' in checkpoint_dict:
         epoch = checkpoint_dict['epoch']
     else:
         epoch = 1
         logger.info("Epoch information is not found in the checkpoint. Assume it is 1.")
+    saved_step = checkpoint_dict.get('step', None)
     if 'learning_rate' in checkpoint_dict:
         learning_rate = checkpoint_dict['learning_rate']
     else:
@@ -165,10 +166,10 @@ def load_checkpoint(checkpoint_path, model, optimizer=None, strict=False):
         model.load_state_dict(new_state_dict)
     logger.info("Loaded checkpoint '{}' (epoch {})" .format(
         checkpoint_path, epoch))
-    return model, optimizer, learning_rate, epoch
+    return model, optimizer, learning_rate, epoch, saved_step
 
 
-def save_checkpoint(model, optimizer, learning_rate, epoch, checkpoint_path):
+def save_checkpoint(model, optimizer, learning_rate, epoch, checkpoint_path, step=None):
     logger.info("Saving model and optimizer state at epoch {} to {}".format(
         epoch, checkpoint_path))
     os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)   
@@ -179,6 +180,7 @@ def save_checkpoint(model, optimizer, learning_rate, epoch, checkpoint_path):
         state_dict = model.state_dict()
     torch.save({'model': state_dict,
                 'epoch': epoch,
+                'step': step,
                 'optimizer': optimizer.state_dict(),
                 'learning_rate': learning_rate}, checkpoint_path)
 
@@ -223,8 +225,8 @@ def plot_spectrogram_to_numpy(spectrogram):
     plt.tight_layout()
 
     fig.canvas.draw()
-    data = np.fromstring(fig.canvas.tostring_rgb(), dtype=np.uint8, sep='')
-    data = data.reshape(fig.canvas.get_width_height()[::-1] + (3,))
+    buf = fig.canvas.buffer_rgba()
+    data = np.asarray(buf)[:, :, :3].copy()
     plt.close()
     return data
 
@@ -252,8 +254,8 @@ def plot_alignment_to_numpy(alignment, info=None):
     plt.tight_layout()
 
     fig.canvas.draw()
-    data = np.fromstring(fig.canvas.tostring_rgb(), dtype=np.uint8, sep='')
-    data = data.reshape(fig.canvas.get_width_height()[::-1] + (3,))
+    buf = fig.canvas.buffer_rgba()
+    data = np.asarray(buf)[:, :, :3].copy()
     plt.close()
     return data
 

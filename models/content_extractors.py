@@ -21,7 +21,7 @@ class SpinModelFeatureExtractor(nn.Module):
             config = yaml.load(open(config, "r"), Loader=yaml.FullLoader)
         self.model = SpinModel(config)
         print(self.model)
-        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
         self.model.load_state_dict(checkpoint['state_dict'])
         self.model.cuda()
         self.extractor_sr = 16000
@@ -62,7 +62,7 @@ class SpinModelFeatureExtractor(nn.Module):
 
 class WavLMFeatureExtractor(WavLM):
     def __init__(self, checkpoint_path, freeze=True, svc_model_sr=16000):
-        checkpoint = torch.load(checkpoint_path)
+        checkpoint = torch.load(checkpoint_path, weights_only=False)
         cfg = WavLMConfig(checkpoint['cfg'])
         WavLM.__init__(self, cfg)
         self.cuda()
