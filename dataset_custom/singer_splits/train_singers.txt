@@ -3,6 +3,7 @@ BenHoward
 Boyce_Avenue
 Caamp
 City_and_Colour
+Charles_Wesley_Godwin
 David_Gray
 Ed_Sheeran
 Fink
@@ -12,7 +13,6 @@ James_Bay
 James_Vincent_McMorrow
 Jos_Gonz_lez
 Josiah_the_Bonnevilles
-Laufey
 Leroy_Sanchez
 Lukas_Graham
 Matt_Corby
