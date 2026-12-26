@@ -1,0 +1,46 @@
+# %% [markdown]
+# # FreeSVC · 03 convert (offline, GPU)
+#
+# Convert cac cap PopBuTFy va NUS-48E bang checkpoint cua cac run HT2. **Input:** output 00_code,
+# `freesvc-offline-assets`, danh sach clip (output 01_splits66), moi output 02_train da co, va:
+#
+# - PopBuTFy: output 05_eval_pairs cua HQ-SVC, output co `inference_pack/`, dataset PopBuTFy goc.
+# - NUS-48E: output 05_eval_pairs_nus cua HQ-SVC.
+#
+# Tap nao gan du input thi lam tap do. Hai output 05 cua dot 46 ca si van dung duoc. Lan sau co them run
+# thi gan them output cua chinh notebook nay: cap da convert khong lam lai.
+
+# %%
+WHICH = "paper"              # paper: moc cung epoch + checkpoint cuoi | all: moi snapshot
+REF_MODES = {"popbutfy": "ref20,ref1", "nus48e": "ref20"}
+
+# %%
+# <<nb_common>>
+
+# %%
+only("splits", "output 01_splits66 cua HQ-SVC")
+runs = [d for d in found["runs"] if d.parent.name == "runs" and (d / "snapshots").is_dir()
+        and json.loads((d / "run_info.json").read_text())["run"][0] in "NF"]
+assert runs, "chua gan output 02_train cua run HT2 nao"
+print("run:", *runs, sep="\n  ")
+one = lambda p: (sorted(glob.glob(f"{INPUT}/**/{p}", recursive=True)) or [None])[0]
+states = {}
+for corpus, folder in (("popbutfy", "eval_pairs"), ("nus48e", "eval_pairs_nus48e")):
+    pairs = one(f"{folder}/pairs_{corpus}.tsv")
+    if not pairs:
+        print(f"{corpus}: khong co {folder}, bo qua")
+        continue
+    cmd = f"{sys.executable} -m scaling.infer --corpus {corpus} --eval_dir {Path(pairs).parent}"
+    if corpus == "popbutfy":
+        pack, pb = one("inference_pack/pairs.csv"), one("popbutfy/data")
+        assert pack and pb, f"PopBuTFy can inference_pack ({pack}) va popbutfy/data ({pb})"
+        cmd += f" --pack {Path(pack).parent} --pb_root {pb}"
+    old = [str(Path(p).parent) for p in glob.glob(f"{INPUT}/**/freesvc_eval/{corpus}/infer/infer_meta.json", recursive=True)]
+    out = WORK / "freesvc_eval" / corpus / "infer"
+    sh(f"{cmd} --runs {' '.join(map(str, runs))} --which {WHICH} --ref_modes {REF_MODES[corpus]} "
+       f"--skip_from {' '.join(old)} --out {out} --deadline_unix {T0 + 11 * 3600} --max_gb 9")
+    states[corpus] = json.loads((out / "STATUS.json").read_text())["state"]
+assert states, "chua gan output 05 nao"
+print(states)
+if set(states.values()) != {"done"}:
+    print("CHUA XONG: luu version, gan output nay vao roi chay lai.")

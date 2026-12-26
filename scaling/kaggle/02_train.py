@@ -1,17 +1,18 @@
 # %% [markdown]
 # # FreeSVC · 02 train (offline, GPU)
 #
-# Moi ban sao cua notebook chay mot run. **Input:** output 00_code, `freesvc-offline-assets`,
-# `freesvc_24k`, danh sach clip (output 01_splits66 cua HQ-SVC; ban HT1 da nhung san).
-# HT2 can them `prepared/gt` va `prepared/pb`.
+# Chay lan luot cac run trong `RUNS`. **Input:** output 00_code, `freesvc-offline-assets`, `freesvc_24k`,
+# danh sach clip (output 01_splits66 cua HQ-SVC). HT2 can them output 01_prepare cua `gt` va `pb`.
 #
-# 1. `PILOT = True`: chay 300 buoc de kiem tra va do toc do.
-# 2. `PILOT = False`: chay that, tu dung sau 11 gio.
-# 3. Chua du buoc thi gan output cua lan truoc vao va chay lai, notebook tu tiep tuc.
+# 1. `PILOT = True`: chay 300 buoc cua run dau tien de kiem tra va do toc do.
+# 2. `PILOT = False`: chay that. Het run nay sang run khac, tu dung sau 11 gio.
+# 3. Bang cuoi con run chua xong thi luu version, gan output do vao (giu ca cac output cu) va chay lai y nguyen.
+#
+# Nhieu tai khoan thi moi ban sao dat mot `RUNS` rieng, khong trung nhau.
 
 # %%
-RUN = "HT1"                  # HT1, hoac N010, F025... cua HT2
-STEPS = 250_000              # HT1: 250k; HT2: 100k
+RUNS = ["N010", "N100", "F010"]      # roi N025 N050 F025 F050 | N010-s2 N100-s2 | N000 N075 F075
+STEPS = 100_000                      # HT2: 100k; HT1: 250k
 PILOT = True
 
 # %%
@@ -19,20 +20,19 @@ PILOT = True
 sh(f"{sys.executable} -c 'import hydra, s3prl, pytorch_lightning, librosa, parselmouth'")
 
 # %%
+only("splits", "output 01_splits66 cua HQ-SVC")
 prepared = " ".join(map(str, found["prepared"]))
 assert prepared, "chua gan freesvc_24k"
+DEADLINE = T0 + 11 * 3600
 OUT = WORK / ("pilot" if PILOT else "runs")
-cmd = f"{sys.executable} -m scaling.run --run {RUN} --prepared {prepared} --out {OUT} --deadline_unix {T0 + 11 * 3600}"
 if PILOT:
     sh(f"{sys.executable} -m scaling.check_encoders 2>&1 | grep 'lech khi'")
-    cmd += " --steps 300 -- train.valid_steps_interval=150 train.save_steps_interval=300 train.log_interval=50"
+    sh(f"{sys.executable} -m scaling.run --run {RUNS[0]} --prepared {prepared} --out {OUT} --deadline_unix {DEADLINE} "
+       "--steps 300 -- train.valid_steps_interval=150 train.save_steps_interval=300 train.log_interval=50")
 else:
-    old = [d for d in found["runs"] if d.name == RUN and d.parent.name == "runs"]
-    step = lambda d: json.loads((d / "STATUS.json").read_text())["step"] if (d / "STATUS.json").exists() else 0
-    cmd += f" --steps {STEPS}"
-    if old and not (OUT / RUN / "run_info.json").exists():
-        cmd += f" --resume_from {max(old, key=step)}"
-sh(cmd)
+    old = " ".join(str(d) for d in found["runs"] if d.parent.name == "runs")
+    sh(f"{sys.executable} -m scaling.run_many --runs {' '.join(RUNS)} --prepared {prepared} --out {OUT} "
+       f"--previous {old} --steps {STEPS} --deadline_unix {DEADLINE}")
 
 # %%
-sh(f"cat {OUT}/{RUN}/STATUS.json; ls -lh {OUT}/{RUN} {OUT}/{RUN}/snapshots; du -sh {OUT}")
+sh(f"ls -lh {OUT}/*/ {OUT}/*/snapshots; du -sh {OUT}")

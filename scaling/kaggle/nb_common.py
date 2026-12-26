@@ -20,7 +20,9 @@ def scan():
         elif any(x.startswith("report_part") and x.endswith(".csv") for x in f):
             hit["lead"].append(p); sub[:] = []
         elif {"runs.json", "clips.tsv"} <= f:
-            hit["splits"].append(p); sub[:] = []
+            if json.loads((p / "runs.json").read_text())["version"] == 2:      # 1 = danh sach 46 ca si cu
+                hit["splits"].append(p)
+            sub[:] = []
         elif "spin.ckpt" in f and "ecapa2.pt" in f:
             hit["ckpt"].append(p)
         sub[:] = [s for s in sub if s != "pysite"]

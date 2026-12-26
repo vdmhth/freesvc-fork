@@ -4,15 +4,19 @@ Audio lead (moi clip, dung cho ca HT1 va HT2):
     python -m scaling.prepare --src lead_part1 lead_part2 --want name_map.csv --out freesvc_24k
 
 GTSinger va PopBuTFy (base va dev cua HT2), theo clips.tsv dung chung voi HQ-SVC:
-    python -m scaling.prepare --shard gt --root gt=/duong/dan --out prepared/gt
+    python -m scaling.prepare --shard gt --root /kaggle/input --out prepared/gt
+--root la thu muc bat ky phia tren audio goc; script tu tim cho khop voi relpath trong clips.tsv.
 
 Ra: OUT/audio/english/<singer>/<clip>.wav, OUT/pitch_features/english/<singer>/<clip>_pitch.pt,
 OUT/report.csv, OUT/prep_info.json. Khong cat im lang va khong bo clip nao.
+
+CPU doc, resample va ghi trong luc GPU tinh F0 theo batch; self_check so voi ham goc cua repo tren clip that.
 """
 import argparse
 import csv
 import hashlib
 import json
+import multiprocessing
 import os
 import sys
 import time
@@ -39,6 +43,18 @@ def find_clips(srcs):
     return out
 
 
+def find_root(top, rels, max_depth=9):
+    """Thu muc nong nhat duoi `top` co chua cac relpath (thu 3 clip rai deu trong danh sach)."""
+    probe = [rels[0], rels[len(rels) // 2], rels[-1]]
+    level = [Path(top)]
+    for _ in range(max_depth):
+        for d in level:
+            if all((d / r).is_file() for r in probe):
+                return d
+        level = [Path(e.path) for d in level for e in os.scandir(d) if e.is_dir()]
+    raise SystemExit(f"khong thay audio goc duoi {top}: can mot thu muc chua {probe[0]}")
+
+
 def wav_ok(path, n):
     try:
         i = sf.info(str(path))
@@ -48,22 +64,24 @@ def wav_ok(path, n):
 
 
 def resample(job):
+    """Tra ve mau int16 cua wav 24 kHz (doc lai neu da co), hoac chuoi bao loi."""
     src, dst = job
     try:
         i = sf.info(str(src))
         if wav_ok(dst, i.frames * SR / i.samplerate):
-            return None
+            return sf.read(str(dst), dtype="int16")[0]
         import soxr
         x, sr = sf.read(str(src), dtype="float32", always_2d=True)
-        y = soxr.resample(x.mean(1), sr, SR, quality="HQ")          # nhu librosa.load luc convert
+        y = soxr.resample(x.mean(1), sr, SR, quality="HQ")          # giong librosa.load cua code goc
         peak = float(np.abs(y).max()) if len(y) else 0.0
         if peak > 1.0:                                              # nhu scripts/downsample.py
             y = 0.98 * y / peak
+        y = np.round(y * 32767).astype(np.int16)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".tmp")
-        sf.write(str(tmp), np.round(y * 32767).astype(np.int16), SR, subtype="PCM_16", format="WAV")
+        sf.write(str(tmp), y, SR, subtype="PCM_16", format="WAV")
         os.replace(tmp, dst)
-        return None
+        return y
     except Exception as e:
         return f"{src}: {type(e).__name__}: {e}"
 
@@ -78,32 +96,118 @@ def load_rmvpe(device):
     return get_f0_predictor("rmvpe", sampling_rate=SR, hop_length=HOP, device=device, threshold=THRESHOLD)
 
 
-def f0_stage(todo, model, on_done):
+def mel_of(rm, x):
+    """Log-mel cua mot clip, nhu RMVPE.infer_from_audio."""
     import torch
-    t0, ahead = time.time(), 32
-    read = lambda p: sf.read(str(p), dtype="int16")[0]
-    with ThreadPoolExecutor(4) as pool:
-        futs = [pool.submit(read, w) for _, w, _ in todo[:ahead]]
-        for k, (rel, _, out) in enumerate(todo):
-            x, futs[k] = futs[k].result(), None
-            if k + ahead < len(todo):
-                futs.append(pool.submit(read, todo[k + ahead][1]))
-            with torch.no_grad():
-                f0, uv = model.compute_f0_uv(x)                     # int16 duoc chia ve [-1, 1] trong lop RMVPE
-            f0, uv = np.asarray(f0, np.float32), np.asarray(uv)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_name(out.name + ".tmp")
-            torch.save(torch.from_numpy(f0.copy()), tmp)
-            os.replace(tmp, out)
-            y, v = x.astype(np.float64) / 32768, f0[uv > 0]
-            on_done(dict(path=rel, seconds=round(len(x) / SR, 3), peak=round(float(np.abs(y).max()), 4),
-                         rms_db=round(float(10 * np.log10(np.mean(y * y) + 1e-12)), 1),
-                         voiced=round(float((uv > 0).mean()), 3),
-                         f0_median=round(float(np.median(v)), 1) if len(v) else 0,
-                         f0_over_800=round(float((v > 800).mean()), 4) if len(v) else 0))
-            if k % 1000 == 999 or k + 1 == len(todo):
-                left = (time.time() - t0) / (k + 1) * (len(todo) - k - 1) / 60
-                print(f"  F0 {k + 1}/{len(todo)}, con khoang {left:.0f} phut", flush=True)
+    from torchaudio.transforms import Resample
+    if SR not in rm.resample_kernel:
+        rm.resample_kernel[SR] = Resample(SR, 16000, lowpass_filter_width=128).to(rm.dtype).to(rm.device)
+    y = torch.from_numpy(x).to(rm.device)[None].to(rm.dtype)
+    return rm.mel_extractor.to(rm.device)(rm.resample_kernel[SR](y), center=True).to(rm.dtype)[0]
+
+
+def to_hz(p, thred):
+    """Nhu RMVPE.decode (trung binh co trong so quanh dinh, 0 neu dinh <= thred), tinh ca lo mot luot."""
+    import torch
+    from models.f0_predictor.rmvpe.constants import CONST, N_CLASS
+    cents = 20 * torch.arange(N_CLASS, device=p.device) + CONST
+    i = p.argmax(-1, keepdim=True) + torch.arange(-4, 5, device=p.device)
+    j = i.clamp(0, N_CLASS - 1)
+    w = p.gather(-1, j) * ((i >= 0) & (i < N_CLASS))
+    c = (w * cents[j]).sum(-1) / w.sum(-1)
+    c = torch.where(p.amax(-1) > thred, c, torch.zeros_like(c))
+    return torch.where(c != 0, 10 * 2 ** (c / 1200), torch.zeros_like(c))
+
+
+def f0_batch(model, wavs):
+    """[(F0, huu thanh)] cho cac clip co cung so khung sau khi dem len boi so cua 32."""
+    import torch
+    import torch.nn.functional as F
+    rm = model.rmvpe
+    with torch.no_grad():
+        mels = [mel_of(rm, x.astype(np.float32) / 32768) for x in wavs]
+        T = 32 * ((mels[0].shape[-1] - 1) // 32 + 1)
+        f = to_hz(rm.model(torch.stack([F.pad(m, (0, T - m.shape[-1])) for m in mels])).float(), THRESHOLD).cpu()
+    out = []
+    for x, m, y in zip(wavs, mels, f):
+        y, n = y[:m.shape[-1]], len(x) // HOP
+        out.append((np.zeros(n), np.zeros(n)) if bool((y == 0).all()) else model.post_process(y, SR, y, n))
+    return out
+
+
+def self_check(model, wavs):
+    """So voi ham goc compute_f0_uv cua repo tren vai clip that, tren chinh may nay."""
+    import torch
+    worst = 0.0
+    for x in wavs:
+        with torch.no_grad():
+            a, ua = model.compute_f0_uv(x.astype(np.float32) / 32768)
+        b, ub = f0_batch(model, [x, x])[1]
+        a, b, ua, ub = (np.asarray(v, np.float64) for v in (a, b, ua, ub))
+        both = (a > 0) & (b > 0)
+        if a.shape != b.shape or (ua != ub).mean() > 0.005:
+            raise SystemExit("Cach tinh nhanh lech huu thanh so voi code goc, gui log nay lai")
+        if both.any():
+            worst = max(worst, float(np.percentile(1200 * np.abs(np.log2(a[both] / b[both])), 99)))
+    print(f"So voi code goc tren {len(wavs)} clip: lech {worst:.4f} cent (99% so khung)", flush=True)
+    if worst > 1:
+        raise SystemExit("Cach tinh nhanh lech hon 1 cent so voi code goc, gui log nay lai")
+
+
+def save_one(x, f0, uv, out):
+    import torch
+    f0, uv = np.asarray(f0, np.float32), np.asarray(uv)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    torch.save(torch.from_numpy(f0.copy()), tmp)
+    os.replace(tmp, out)
+    y, v = x.astype(np.float64) / 32768, f0[uv > 0]
+    return dict(seconds=round(len(x) / SR, 3), peak=round(float(np.abs(y).max()), 4),
+                rms_db=round(float(10 * np.log10(np.mean(y * y) + 1e-12)), 1),
+                voiced=round(float((uv > 0).mean()), 3),
+                f0_median=round(float(np.median(v)), 1) if len(v) else 0,
+                f0_over_800=round(float((v > 800).mean()), 4) if len(v) else 0)
+
+
+def run(todo, get_model, row_of, jobs, batch, window=1024):
+    """todo: [(rel, src, wav, pitch)]. Tra ve danh sach loi. CPU luon chuan bi truoc mot cua so clip."""
+    from collections import defaultdict
+    t0, done, errors, model, wait = time.time(), 0, [], None, defaultdict(list)
+    with ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("fork")) as cpu, ThreadPoolExecutor(4) as disk:
+        submit = lambda k: [(t, cpu.submit(resample, (t[1], t[2]))) for t in todo[k:k + window]]
+        writes = []
+
+        def flush(items):
+            nonlocal done
+            for (t, x), (f0, uv) in zip(items, f0_batch(model, [x for _, x in items])):
+                writes.append((t[0], disk.submit(save_one, x, f0, uv, t[3])))
+            done += len(items)
+
+        nxt = submit(0)
+        for k in range(0, len(todo), window):
+            cur, nxt = nxt, submit(k + window)
+            for t, fut in cur:
+                x = fut.result()
+                if isinstance(x, str):
+                    errors.append(x)
+                    continue
+                if model is None:
+                    model = get_model()
+                    self_check(model, [y for y in (g.result() for _, g in cur[:3]) if not isinstance(y, str)])
+                key = -(-len(x) * 16000 // SR) // 160 // 32         # cung so khung sau khi dem
+                wait[key].append((t, x))
+                if len(wait[key]) >= batch:
+                    flush(wait.pop(key))
+            if k + window >= len(todo):
+                for key in list(wait):
+                    flush(wait.pop(key))
+            for rel, w in writes:
+                row_of(rel, w.result())
+            writes.clear()
+            dt = time.time() - t0
+            print(f"  {done}/{len(todo)} clip, {dt / 60:.1f} phut, con khoang {dt / max(done, 1) * (len(todo) - done) / 60:.0f} phut",
+                  flush=True)
+    return errors
 
 
 def verify(wav, pitch):
@@ -124,21 +228,28 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", nargs="+", help="thu muc chua <Singer>/*.wav")
     ap.add_argument("--shard", help="shard cua clips.tsv (gt, pb)")
-    ap.add_argument("--root", action="append", default=[], help="key=/duong/dan, dung voi --shard")
+    ap.add_argument("--root", help="thu muc phia tren audio goc, dung voi --shard")
     ap.add_argument("--splits", default=str(SPLITS))
     ap.add_argument("--out", required=True)
     ap.add_argument("--want", help="name_map.csv, de kiem tra du clip")
-    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--device", help="bo trong: dung GPU neu co")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     a = ap.parse_args()
+    if not a.device:
+        import torch
+        a.device = "cuda" if torch.cuda.is_available() else "cpu"
     if bool(a.src) == bool(a.shard):
         raise SystemExit("can dung mot trong hai: --src hoac --shard")
     if a.src:
         clips = find_clips(a.src)
     else:
-        roots = dict(r.split("=", 1) for r in a.root)
-        clips = {wav_rel(c).split("/", 1)[1]: Path(roots[c["root"]]) / c["relpath"]
-                 for c in load_clips(a.splits).values() if c["shard"] == a.shard}
+        rows = [c for c in load_clips(a.splits).values() if c["shard"] == a.shard]
+        if not rows:
+            raise SystemExit(f"clips.tsv khong co clip nao cua shard {a.shard}")
+        root = find_root(a.root, [c["relpath"] for c in rows])
+        print(f"{a.shard}: {len(rows)} clip, audio goc o {root}", flush=True)
+        clips = {wav_rel(c).split("/", 1)[1]: root / c["relpath"] for c in rows}
+        assert len(clips) == len(rows), "hai clip trung ten file"
     if not clips:
         raise SystemExit("khong co clip nao")
     if a.want:
@@ -158,15 +269,9 @@ def main():
     info.write_text(json.dumps(dict(settings=settings, complete=False), indent=1))
 
     paths = {r: (out / "audio" / LANG / r, out / "pitch_features" / LANG / r.replace(".wav", "_pitch.pt")) for r in clips}
-    with ProcessPoolExecutor(a.jobs) as ex:
-        errors = [e for e in ex.map(resample, [(clips[r], paths[r][0]) for r in clips], chunksize=32) if e]
-    print(f"24 kHz: {len(clips) - len(errors)}/{len(clips)} clip", flush=True)
-    if errors:
-        raise SystemExit(f"{len(errors)} clip loi khi resample, vi du: {errors[:3]}")
-
     report = out / "report.csv"
     rows = {r["path"]: r for r in csv.DictReader(open(report, encoding="utf-8"))} if report.exists() else {}
-    todo = [(r, *paths[r]) for r in clips if r not in rows or not paths[r][1].exists()]
+    todo = [(r, clips[r], *paths[r]) for r in clips if r not in rows or not all(p.exists() for p in paths[r])]
     if todo:
         fresh = not report.exists()
         with open(report, "a", newline="", encoding="utf-8", buffering=1) as f:
@@ -174,10 +279,12 @@ def main():
             if fresh:
                 w.writeheader()
 
-            def on_done(row):
-                rows[row["path"]] = row
-                w.writerow(row)
-            f0_stage(todo, load_rmvpe(a.device), on_done)
+            def row_of(rel, stats):
+                rows[rel] = dict(path=rel, **stats)
+                w.writerow(rows[rel])
+            errors = run(todo, lambda: load_rmvpe(a.device), row_of, a.jobs, 32 if a.device == "cuda" else 2)
+        if errors:
+            raise SystemExit(f"{len(errors)} clip loi khi resample, vi du: {errors[:3]}")
 
     with ThreadPoolExecutor(8) as ex:
         bad = [(r, e) for r, e in zip(clips, ex.map(lambda r: verify(*paths[r]), clips)) if e]

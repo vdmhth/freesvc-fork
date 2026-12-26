@@ -9,6 +9,7 @@ REPO = Path(__file__).resolve().parent.parent
 SPLITS = REPO / "scaling" / "splits"
 LANG = "english"
 SR, HOP = 24000, 320
+GRID = 25_000                   # khoang cach giua cac snapshot
 
 
 def sha256(text):
@@ -57,12 +58,22 @@ def load_clips(splits=SPLITS):
 def load_run(name, splits=SPLITS):
     """(meta, run, danh sach clip_id), co kiem tra hash cua danh sach."""
     meta = json.loads((Path(splits) / "runs.json").read_text(encoding="utf-8"))
+    assert meta["version"] == 2, f"{splits}: danh sach clip cua bo 46 ca si cu, can output 01_splits66"
     if name not in meta["runs"]:
         raise SystemExit(f"khong co run {name}; co: {', '.join(meta['runs'])}")
     run = meta["runs"][name]
     ids = [l for l in (Path(splits) / run["clips_file"]).read_text(encoding="utf-8").splitlines() if l]
     assert sha256("\n".join(ids) + "\n") == run["clips_sha256"], f"{run['clips_file']} khong khop runs.json"
     return meta, run, ids
+
+
+def milestones(meta, run, steps):
+    """(buoc cung epoch voi run tham chieu N100, cac buoc luu snapshot) cua mot run dai `steps` buoc."""
+    ref = meta["runs"].get(meta.get("reference_run"), run)
+    em = min(steps, max(1, round(steps * run["n_clips"] / ref["n_clips"])))
+    if run.get("kind") == "compare":                       # HT1: khong co moc cung epoch
+        em = steps
+    return em, sorted(set(range(GRID, steps, GRID)) | {em, steps})
 
 
 def wav_rel(clip):

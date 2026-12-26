@@ -7,8 +7,11 @@ trong fork HQ-SVC (`clips.tsv`, `singers.tsv`, `runs.json`, `runs/*.txt`). Thư 
 
 1. `00_code` (bật internet): clone fork ở một commit cố định.
 2. `01_prepare` (GPU): wav 24 kHz mono PCM16 và F0 RMVPE. `lead` cho mọi clip lead; `gt`, `pb` chỉ cần cho HT2.
-3. `02_train` (GPU, mỗi run một notebook): `PILOT = True` chạy thử 300 bước. Bản thật tự dừng sau 11 giờ;
-   gắn output cũ vào rồi chạy lại thì tiếp tục.
+   F0 tính theo batch, và mỗi lần chạy đều so vài clip với hàm gốc của repo. Không có GPU thì chạy bằng CPU.
+3. `02_train` (GPU): chạy lần lượt các run trong `RUNS`. `PILOT = True` chạy thử 300 bước. Bản thật tự dừng sau
+   11 giờ; gắn mọi output cũ vào rồi chạy lại y nguyên thì bỏ qua run đã xong và tiếp tục run dở.
+4. `03_infer` (GPU): convert các cặp PopBuTFy và NUS-48E do fork HQ-SVC chọn (output `05_eval_pairs`).
+5. `04_eval` (GPU): chấm bằng `eval_metrics`, `eval_stats`, `plot_stats` của fork HQ-SVC, nên hai model chung giao thức.
 
 Danh sách clip là output `01_splits66` của fork HQ-SVC. Checkpoint và thư viện offline lấy từ
 notebook `freesvc-offline-assets` đang có. Sửa code thì sửa trên git rồi chạy lại `00_code`.
@@ -23,6 +26,13 @@ Notebook sinh từ các file `.py`: `python scaling/kaggle/make_notebooks.py`.
 | Batch | 16 |
 | Số bước | 100k cho HT2, 250k cho HT1 |
 | Sampling | `clip`: mỗi clip dùng đúng một lần mỗi epoch |
+
+## Convert để chấm điểm (`scaling/infer.py`)
+
+- Như `scripts/inference_online_spk.py`: F0 cắt ở 800 Hz, giọng đích là trung bình embedding ECAPA2 của các clip
+  tham chiếu. Khác: F0 nhân 2^(key/12) theo từng cặp, và nhiễu cố định theo cặp.
+- `--which paper` lấy mốc cùng epoch với run tham chiếu và checkpoint cuối; `all` lấy mọi snapshot.
+- `runs.json` ghi kèm chứa số bước của FreeSVC, dùng cho `eval_stats`.
 
 ## Khác code cũ
 
@@ -46,4 +56,5 @@ runs/<RUN>/run_info.json      cấu hình, seed, hash danh sách clip, commit
 runs/<RUN>/STATUS.json        done | paused | failed
 runs/<RUN>/G_*.pth, D_*.pth   bản mới nhất, để resume
 runs/<RUN>/snapshots/G_*.pth  trọng số để đánh giá
+runs/QUEUE.json               trạng thái từng run trong RUNS
 ```

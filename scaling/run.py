@@ -16,9 +16,8 @@ from pathlib import Path
 
 import yaml
 
-from scaling.common import LANG, REPO, SPLITS, csv_line, load_clips, load_run, sha256, wav_rel, write_atomic, write_json
-
-GRID = 25_000
+from scaling.common import (LANG, REPO, SPLITS, csv_line, load_clips, load_run, milestones, sha256, wav_rel,
+                            write_atomic, write_json)
 
 
 def link_prepared(shards, data_dir):
@@ -96,12 +95,7 @@ def main():
     clips = load_clips(a.splits)
     run_dir, data_dir = (Path(a.out) / a.run).resolve(), Path(a.data_dir)
 
-    # moc cung so epoch voi run tham chieu (N100) khi run do chay het a.steps
-    ref = meta["runs"].get(meta.get("reference_run"), run)
-    em = min(a.steps, max(1, round(a.steps * run["n_clips"] / ref["n_clips"])))
-    if run.get("kind") == "compare":                       # HT1: khong co moc cung epoch
-        em = a.steps
-    snaps = sorted(set(range(GRID, a.steps, GRID)) | {em, a.steps})
+    em, snaps = milestones(meta, run, a.steps)
 
     cfg = (REPO / "configs" / f"{a.config}.yaml").read_text(encoding="utf-8")
     spec = dict(run=a.run, seed=run["seed"], steps=a.steps, epoch_matched_step=em, snapshot_steps=snaps,
