@@ -15,7 +15,7 @@ from torch.cuda.amp import autocast, GradScaler
 from torch.nn import functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
-from torch.utils.data.sampler import WeightedRandomSampler
+from torch.utils.data.sampler import RandomSampler, WeightedRandomSampler
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
@@ -79,9 +79,31 @@ class Trainer:
         self.step = 1
         self.epoch = 0
         self._stop = False
+        self._snapshot_steps = {int(x) for x in (config.train.get("snapshot_steps", None) or [])}
         self.n_data_loader_workers = self.config.data.num_workers
         self.scaler = GradScaler(enabled=config.train.fp16_run)
     """Helpers"""
+    def _step_lr(self):
+        """LR theo so update da chay, khong theo epoch (None neu tat).
+
+        train.lr_decay_steps = K: LR = learning_rate * lr_decay ** (update // K). Khong phu
+        thuoc kich thuoc tap train, va resume cho dung LR cu.
+        """
+        k = int(self.config.train.get("lr_decay_steps", 0) or 0)
+        if k <= 0:
+            return None
+        return self.config.train.learning_rate * self.config.train.lr_decay ** ((self.step - 1) // k)
+
+    def _snapshot(self, net_g):
+        """Luu trong so G (khong optimizer) vao snapshots/; _rotate_checkpoints khong dung toi."""
+        path = os.path.join(self.save_dir, "snapshots", f"G_{self.step:07d}.pth")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        torch.save({"model": unwrap_model(net_g).state_dict(), "epoch": self.epoch,
+                    "step": self.step, "learning_rate": self._step_lr()}, tmp)
+        os.replace(tmp, path)
+        self.logger.info(f"snapshot: {path}")
+
     def _save(self,net_g,net_d, optim_g, optim_d):
         lr = self.config.train.learning_rate
         tag = f"{self.epoch:05d}_{self.step:07d}"
@@ -137,6 +159,12 @@ class Trainer:
                 "optimizer dang giu tham so KHONG trainable -> lang phi VRAM va "
                 "lam phinh checkpoint. Kiem tra thu tu freeze/tao optimizer.")
     def _train_step(self, net_g, net_d, optim_g, optim_d, c, spec, y, pitch, spk=None, lang_id=None, genre_id =None,rank=0, writer=None, writer_valid=None):
+
+        step_lr = self._step_lr()
+        if step_lr is not None:
+            for _opt in (optim_g, optim_d):
+                for _pg in _opt.param_groups:
+                    _pg['lr'] = step_lr
 
         self.logger.debug(f"c: {c.shape if c is not None else None}, spec: {spec.shape}, y: {y.shape}, pitch: {pitch.shape}, g: {spk.shape if spk is not None else None}")
         spec = spec.cuda(rank, non_blocking=True)
@@ -315,12 +343,23 @@ class Trainer:
             if rank==0 and self.step % self.config.train.save_steps_interval == 0:
                 self._save(net_g,net_d,optim_g,optim_d)
 
+            if rank == 0 and self.step in self._snapshot_steps:
+                self._snapshot(net_g)
+
             # Stop exactly at max_steps (if set): save the final G+D right here
             # so the checkpoint lands on the target step, then break out.
             if max_steps and self.step >= max_steps:
                 if rank == 0:
                     self.logger.info(f"Reached max_steps={max_steps}; saving final checkpoint and stopping.")
                     self._save(net_g,net_d,optim_g, optim_d)
+                self._stop = True
+                break
+
+            deadline = self.config.train.get("deadline_unix", None)
+            if deadline and time.time() > float(deadline):
+                if rank == 0:
+                    self.logger.info(f"Het gio (deadline) tai step {self.step}: luu va dung, chay tiep bang resume.")
+                    self._save(net_g, net_d, optim_g, optim_d)
                 self._stop = True
                 break
 
@@ -431,6 +470,18 @@ class Trainer:
         if self.config.train.weighted_batch_speaker_sampling or self.config.train.weighted_batch_lang_sampling:
             self.logger.info("Configuring weighted batch sampling. This may take a while...")
 
+            # sampling:
+            #   legacy : nhu code goc. Trong so tinh theo thu tu CSV nhung dataset da bi shuffle,
+            #            nen trong so gan nham clip va KHONG can bang ca si.
+            #   speaker: trong so dung theo ca si cua tung clip (y dinh cua tac gia).
+            #   clip   : moi clip dung mot lan moi epoch (xac suat ca si ti le voi so clip).
+            sampling = str(self.config.train.get("sampling", "legacy"))
+            if sampling not in ("legacy", "speaker", "clip"):
+                raise ValueError(f"train.sampling khong hop le: {sampling}")
+            if sampling != "legacy":
+                train_dataset.lang = [m[1] for m in train_dataset.metadata]
+                train_dataset.speakers = [m[2] for m in train_dataset.metadata]
+
             if self.config.train.weighted_batch_speaker_sampling:
                 dataset_samples_weight_spk = self.get_dataset_samples_weight(train_dataset.speakers)
                 self.logger.debug(dataset_samples_weight_spk)
@@ -447,8 +498,11 @@ class Trainer:
                 dataset_samples_weight = dataset_samples_weight_spk*self.config.train.weighted_batch_speaker_sampling
             elif self.config.train.weighted_batch_lang_sampling:
                 dataset_samples_weight = dataset_samples_weight_lang*self.config.train.weighted_batch_lang_sampling
-            w_sampler = WeightedRandomSampler(
-                dataset_samples_weight, len(dataset_samples_weight))
+            if sampling == "clip":
+                w_sampler = RandomSampler(train_dataset)
+            else:
+                w_sampler = WeightedRandomSampler(
+                    dataset_samples_weight, len(dataset_samples_weight))
             batch_sampler = BucketBatchSampler(
                 w_sampler,
                 data=train_dataset,
@@ -601,6 +655,13 @@ class Trainer:
         scheduler_d = torch.optim.lr_scheduler.ExponentialLR(
             optim_d, gamma=self.config.train.lr_decay, last_epoch=epoch_str-2)
 
+        if self.config.train.get("reseed_on_resume", False) and self.step > 1:
+            # khong co dong nay, moi session resume lap lai dung chuoi batch cua session dau
+            random.seed(seed + self.step)
+            np.random.seed((seed + self.step) % 2**32)
+            torch.manual_seed(seed + self.step)
+            torch.cuda.manual_seed(seed + self.step)
+
         self.nets = net_g, net_d
         self.optimizers = optim_g, optim_d
         self.schedulers = scheduler_g, scheduler_d
@@ -639,7 +700,7 @@ class Trainer:
             scheduler_d.step()
 
             if self._stop:
-                self.logger.info("Stopping training loop (max_steps reached).")
+                self.logger.info("Stopping training loop (max_steps or deadline reached).")
                 break
 
 

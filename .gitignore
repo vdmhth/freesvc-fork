@@ -180,3 +180,6 @@ dataset_custom/checkpoints*/
 dataset_custom/runs/
 pretrained/
 outputs/
+
+# danh sach clip dan xuat tu dataset, khong dua len git
+scaling/splits/

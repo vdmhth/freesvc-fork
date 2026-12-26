@@ -1,0 +1,41 @@
+# FreeSVC cho HT1 / HT2. Moi run dung chung file nay; scaling/run.py chi doi danh sach clip,
+# seed, so buoc va cac moc snapshot.
+defaults:
+  - config_our
+  - _self_
+
+path: ???                       # thu muc run, do scaling/run.py dat
+seed: 1234
+
+train:
+  batch_size: 16
+  max_steps: 100000
+  epochs: 1000000               # dung theo max_steps
+
+  # LR nhu tac gia: 2e-4, x0.98 moi epoch; epoch cua ho = 225k buoc / 15 = 15.000 buoc.
+  # Tinh theo buoc nen giong nhau o moi moc scaling.
+  learning_rate: 2e-4
+  lr_decay: 0.98
+  lr_decay_steps: 15000
+
+  sampling: clip                # clip | speaker | legacy (xem scaling/README.md)
+  weighted_batch_speaker_sampling: 1.0
+  weighted_batch_lang_sampling: 0.0
+
+  resume_training: false
+  reseed_on_resume: true
+  deadline_unix: null
+
+  snapshot_steps: []            # trong so G, giu lai het
+  save_steps_interval: 2000     # G + D + optimizer, de resume
+  keep_last_n_checkpoints: 1
+  save_epoch_interval: 1000000000
+  valid_epoch_interval: 1000000000
+  valid_steps_interval: 5000
+  log_interval: 200
+  max_eval_batches: 40          # du 40 clip dev cua HT1
+  max_eval_media: 2
+  max_empty_batches: 50
+
+data:
+  num_workers: 8
