@@ -96,7 +96,7 @@ def main():
     if all(r["state"] == "done" for r in rows):
         print("\nTat ca run trong danh sach da xong.")
     elif not failed:
-        print("\nChua xong: luu version, gan output nay vao cung cac output cu roi chay lai y nguyen.")
+        print("\nChua xong: luu version, gan output nay vao roi chay lai y nguyen (dong cuoi cua log bao neu con can output cu).")
     sys.exit(1 if failed and not trained else 0)
 
 
