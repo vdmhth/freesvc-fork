@@ -7,8 +7,11 @@
 # - PopBuTFy: output 05_eval_pairs cua HQ-SVC, output co `inference_pack/`, dataset PopBuTFy goc.
 # - NUS-48E: output 05_eval_pairs_nus cua HQ-SVC.
 #
-# Tap nao gan du input thi lam tap do. Hai output 05 cua dot 46 ca si van dung duoc. Lan sau co them run
-# thi gan them output cua chinh notebook nay: cap da convert khong lam lai.
+# Tap nao gan du input thi lam tap do. Hai output 05 cua dot 46 ca si van dung duoc.
+#
+# Chay tung dot, tren nhieu tai khoan deu duoc: run nao co checkpoint thi convert run do. Moi run chi convert
+# o MOT noi, vi luc cham se dung lai neu mot cap co hai ban khac nhau. Lam tiep dot dang do hoac co them run
+# thi gan output cua chinh notebook nay vao: cap da convert khong lam lai. Luc cham gan output cua moi dot.
 
 # %%
 WHICH = "paper"              # paper: moc cung epoch + checkpoint cuoi | all: moi snapshot
@@ -18,11 +21,21 @@ REF_MODES = {"popbutfy": "ref20,ref1", "nus48e": "ref20"}
 # <<nb_common>>
 
 # %%
+import torch
+assert torch.cuda.is_available(), "chua bat GPU"
 only("splits", "output 01_splits66 cua HQ-SVC")
 runs = [d for d in found["runs"] if d.parent.name == "runs" and (d / "snapshots").is_dir()
         and json.loads((d / "run_info.json").read_text())["run"][0] in "NF"]
 assert runs, "chua gan output 02_train cua run HT2 nao"
 print("run:", *runs, sep="\n  ")
+have = {}                                        # run -> {buoc can cham: da co snapshot chua}
+for d in runs:
+    i = json.loads((d / "run_info.json").read_text())
+    for s in sorted({i["epoch_matched_step"], i["steps"]}):
+        ok = (d / "snapshots" / f"G_{s:07d}.pth").exists()
+        have.setdefault(i["run"], {})[s] = ok or have.get(i["run"], {}).get(s, False)
+for r, v in sorted(have.items()):
+    print(f"  {r}:", ", ".join(f"buoc {s} {'co' if ok else 'CHUA CO, de dot sau'}" for s, ok in v.items()))
 one = lambda p: (sorted(glob.glob(f"{INPUT}/**/{p}", recursive=True)) or [None])[0]
 states = {}
 for corpus, folder in (("popbutfy", "eval_pairs"), ("nus48e", "eval_pairs_nus48e")):
@@ -41,6 +54,13 @@ for corpus, folder in (("popbutfy", "eval_pairs"), ("nus48e", "eval_pairs_nus48e
        f"--skip_from {' '.join(old)} --out {out} --deadline_unix {T0 + 11 * 3600} --max_gb 9")
     states[corpus] = json.loads((out / "STATUS.json").read_text())["state"]
 assert states, "chua gan output 05 nao"
-print(states)
+for c, s in states.items():
+    print(f"\n{c}: {s}, so file moi checkpoint trong output nay:")
+    for f in sorted((WORK / "freesvc_eval" / c / "infer" / "rows").glob("*.jsonl")):
+        print(f"  {f.stem:<22} {sum(1 for _ in open(f))}")
+if len(states) < 2:
+    print("CHI CO MOT TAP TEST: tap con lai chua gan du input")
 if set(states.values()) != {"done"}:
     print("CHUA XONG: luu version, gan output nay vao roi chay lai.")
+else:
+    print("XONG dot nay:", ", ".join(sorted(have)))
