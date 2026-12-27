@@ -18,6 +18,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import re
 import sys
 import time
 import types
@@ -30,6 +31,7 @@ import soundfile as sf
 from scaling.common import HOP, LANG, REPO, SPLITS, SR, load_clips, wav_rel
 
 THRESHOLD = 0.05
+FORBIDDEN = re.compile("['\"*:<>?|\uff1f]")      # ky tu Kaggle cam, ban upload GTSinger doi thanh _
 FIELDS = ["path", "seconds", "peak", "rms_db", "voiced", "f0_median", "f0_over_800"]
 
 
@@ -44,22 +46,25 @@ def find_clips(srcs):
 
 
 def find_audio(top, rels, max_depth=9):
-    """(thu muc goc, [duong dan that cua tung relpath]). Goc = thu muc nong nhat chua cac relpath (thu 3 clip rai deu).
+    """Duong dan that cua tung relpath. Goc = thu muc nong nhat duoi `top` chua chung (thu 3 clip rai deu).
 
-    Kaggle cam vai ky tu trong ten file, nen dataset co the kem rename_map.csv (old,new tinh tu cho dat file map).
-    clips.tsv va ten wav dau ra van theo ten goc; chi cho doc file moi dung ten da doi.
+    Kaggle cam vai ky tu trong ten file nen ban upload doi chung thanh _; clips.tsv va ten wav dau ra van theo ten goc.
     """
-    probe, renamed, level = [rels[0], rels[len(rels) // 2], rels[-1]], {}, [Path(top)]
-    real = lambda p: renamed.get(str(p), p)
+    def real(d, r):
+        p = d / r
+        return p if p.is_file() else d / FORBIDDEN.sub("_", r)
+    probe, level = [rels[0], rels[len(rels) // 2], rels[-1]], [Path(top)]
     for _ in range(max_depth):
         for d in level:
-            if (d / "rename_map.csv").is_file():
-                with open(d / "rename_map.csv", encoding="utf-8-sig", newline="") as f:
-                    renamed.update({str(d / r["old"]): d / r["new"] for r in csv.DictReader(f)})
-            if all(real(d / r).is_file() for r in probe):
-                paths = [real(d / r) for r in rels]
-                print(f"audio goc o {d}, {sum(p != d / r for p, r in zip(paths, rels))} clip doc theo rename_map.csv", flush=True)
-                return d, paths
+            if all(real(d, r).is_file() for r in probe):
+                with ThreadPoolExecutor(16) as ex:
+                    paths = list(ex.map(lambda r: real(d, r), rels))
+                    lost = [str(p) for p, ok in zip(paths, ex.map(Path.is_file, paths)) if not ok]
+                if lost:
+                    raise SystemExit(f"{len(lost)}/{len(rels)} clip khong co file, vi du {lost[:3]}")
+                assert len(set(paths)) == len(rels), "hai clip tro vao cung mot file sau khi doi ten"
+                print(f"audio goc o {d}, {sum(p != d / r for p, r in zip(paths, rels))} clip co ten da doi cho Kaggle", flush=True)
+                return paths
         level = [Path(e.path) for d in level for e in os.scandir(d) if e.is_dir()]
     raise SystemExit(f"khong thay audio goc duoi {top}: can mot thu muc chua {probe[0]}")
 
@@ -256,10 +261,7 @@ def main():
         if not rows:
             raise SystemExit(f"clips.tsv khong co clip nao cua shard {a.shard}")
         print(f"{a.shard}: {len(rows)} clip", flush=True)
-        _, paths = find_audio(a.root, [c["relpath"] for c in rows])
-        lost = [str(p) for p in paths if not p.is_file()]
-        if lost:
-            raise SystemExit(f"{len(lost)}/{len(rows)} clip khong co file, vi du {lost[:3]}")
+        paths = find_audio(a.root, [c["relpath"] for c in rows])
         clips = {wav_rel(c).split("/", 1)[1]: p for c, p in zip(rows, paths)}
         assert len(clips) == len(rows), "hai clip trung ten file"
     if not clips:
