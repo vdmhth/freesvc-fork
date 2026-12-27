@@ -15,9 +15,10 @@ SHARDS = ["gt", "pb"]
 # <<nb_common>>
 
 # %%
-# GTSinger tren Kaggle da doi ten thu muc bai (khoang trang, ' va dau hoi thanh _), con danh sach clip van ghi ten goc.
-# Doc file remap (cot old,new) nam cung dataset roi dung cay symlink mang ten goc; audio khong bi sua hay chep lai.
-import csv
+# GTSinger tren Kaggle da doi ten thu muc bai (khoang trang, ' va dau hoi thanh _). Danh sach clip (clips.tsv) con ten cu, va
+# vai ten trong do cung da bi doi mot phan. Nen khop tung bai theo ten rut gon (chi giu chu va so, them file remap old,new),
+# roi dung cay symlink mang dung ten ma danh sach clip can. Audio khong bi sua hay chep lai.
+import csv, re
 
 
 def gt_original_names(dst=Path("/tmp/gtsinger")):
@@ -33,24 +34,37 @@ def gt_original_names(dst=Path("/tmp/gtsinger")):
             bases.append(Path(d))
             sub[:] = [s for s in sub if s not in singers]
     assert len(bases) == 1, f"can dung 1 thu muc chua {sorted(singers)}, thay {[str(b) for b in bases]}"
-    assert len(maps) <= 1, f"co nhieu file remap: {[str(m[0]) for m in maps]}"
-    if not maps:
-        print("khong thay file remap: dung ten nhu trong dataset", flush=True)
-        return bases[0]
-    tail = lambda p: tuple(p.strip("/").split("/")[-3:])          # ca si / ky thuat / bai
-    old_of = {tail(r["new"]): tail(r["old"]) for r in maps[0][1]}
-    assert len(old_of) == len(maps[0][1]), "file remap co hai bai doi ve cung mot ten"
+    base = bases[0]
+    key = lambda parts: tuple(re.sub("[^0-9A-Za-z]+", "_", p).strip("_") for p in parts)     # ca si / ky thuat / bai
+    real = {}
+    for p in (p for s in sorted(singers) for p in sorted((base / s).glob("*/*")) if p.is_dir()):
+        assert real.setdefault(key(p.parts[-3:]), p) == p, f"hai thu muc cung ten rut gon: {p} va {real[key(p.parts[-3:])]}"
+    for f, rows in maps:
+        for r in rows:
+            old, new = (key(r[c].strip("/").split("/")[-3:]) for c in ("old", "new"))
+            if new in real:
+                real.setdefault(old, real[new])
+    with open(REPO / "scaling/splits/clips.tsv", encoding="utf-8", newline="") as f:
+        rels = [r["relpath"] for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
+                if r["shard"] == "gt" and r["usable"] == "1"]
+    songs = sorted({tuple(r.split("/")[:3]) for r in rels})
+    lost = [s for s in songs if key(s) not in real]
+    for s in lost[:10]:
+        near = [p.name for p in sorted((base / s[0] / s[1]).glob("*")) if p.name[:4].lower() == s[2][:4].lower()]
+        print("khong thay bai", s, "| ten gan giong:", near)
+    assert not lost, f"{len(lost)}/{len(songs)} bai trong danh sach clip khong co trong dataset"
     shutil.rmtree(dst, ignore_errors=True)
-    used = set()
-    for song in (p for s in sorted(singers) for p in sorted((bases[0] / s).glob("*/*")) if p.is_dir()):
-        new = song.relative_to(bases[0]).parts
-        link = dst.joinpath(*old_of.get(new, new))
+    for s in songs:
+        link = dst.joinpath(*s)
         link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(song, target_is_directory=True)
-        used.add(new)
-    lost = sorted("/".join(k) for k in set(old_of) - used)
-    assert not lost, f"{len(lost)} bai trong file remap khong co trong dataset, vi du {lost[:3]}"
-    print(f"GTSinger: {bases[0]}, {len(used)} thu muc bai, {len(old_of)} bai doi lai ten goc theo {maps[0][0].name}", flush=True)
+        link.symlink_to(real[key(s)], target_is_directory=True)
+    miss = [r for r in rels if not (dst / r).is_file()]
+    for r in miss[:5]:
+        d = (dst / r).parent
+        print("thieu file", r, "| trong", os.path.realpath(d), "co:", sorted(os.listdir(d))[:8] if d.is_dir() else "khong co thu muc nay")
+    assert not miss, f"{len(miss)}/{len(rels)} clip GTSinger khong co file"
+    print(f"GTSinger: {base}, du {len(rels)} clip trong {len(songs)} bai, "
+          f"{sum(real[key(s)].name != s[2] for s in songs)} bai mang ten khac danh sach clip", flush=True)
     return dst
 
 # %%
