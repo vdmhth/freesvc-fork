@@ -87,11 +87,11 @@ def load_audio(path):
     return librosa.load(str(path), sr=SR, mono=True)[0].astype(np.float32)
 
 
-def build_model(device):
+def build_model(device, *overrides):
     from hydra import compose, initialize_config_dir
     from models import SynthesizerTrn
     with initialize_config_dir(config_dir=str(REPO / "configs"), version_base=None):
-        cfg = compose("config_scaling", overrides=["path=/tmp/freesvc_infer", f"model.device={device}"])
+        cfg = compose("config_scaling", overrides=["path=/tmp/freesvc_infer", f"model.device={device}", *overrides])
     net = SynthesizerTrn(cfg.data.filter_length // 2 + 1, cfg.train.segment_size // cfg.data.hop_length,
                          config=cfg, **cfg.model).to(device).eval()
     return net, torch.tensor([cfg.data.lang2id[LANG]], device=device)

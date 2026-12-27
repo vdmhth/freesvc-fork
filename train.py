@@ -158,6 +158,19 @@ class Trainer:
             self.logger.warning(
                 "optimizer dang giu tham so KHONG trainable -> lang phi VRAM va "
                 "lam phinh checkpoint. Kiem tra thu tu freeze/tao optimizer.")
+
+    def _train_mode(self, net_g):
+        """net_g.train(), nhung giu hai encoder dong bang o eval neu train.freeze_encoders.
+
+        Code goc bat ca BatchNorm cua ECAPA2 (embedding phu thuoc clip cung batch, running stats bi troi)
+        va dropout cua content encoder, nen dac trung luc train lech voi luc convert.
+        """
+        net_g.train()
+        if self.config.train.get("freeze_encoders", False):
+            m = getattr(net_g, "module", net_g)
+            for enc in (m.speaker_encoder, m.c_model):
+                enc.eval()
+
     def _train_step(self, net_g, net_d, optim_g, optim_d, c, spec, y, pitch, spk=None, lang_id=None, genre_id =None,rank=0, writer=None, writer_valid=None):
 
         step_lr = self._step_lr()
@@ -287,7 +300,7 @@ class Trainer:
 
         train_loader.batch_sampler.set_epoch(self.epoch)
 
-        net_g.train()
+        self._train_mode(net_g)
         net_d.train()
         max_steps = self.config.train.get("max_steps",None)
         max_empty = int(self.config.train.get("max_empty_batches",50) or 0)
@@ -437,7 +450,7 @@ class Trainer:
                         audios=audio_dict,
                         audio_sampling_rate=self.config.data.sampling_rate
                     )
-        generator.train()
+        self._train_mode(generator)
 
     def get_dataset_samples_weight(self, dataset_attributes):
         key_names = np.array(dataset_attributes)

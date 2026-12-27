@@ -34,6 +34,10 @@ Notebook sinh từ các file `.py`: `python scaling/kaggle/make_notebooks.py`.
 - `--which paper` lấy mốc cùng epoch với run tham chiếu và checkpoint cuối; `all` lấy mọi snapshot.
 - `runs.json` ghi kèm chứa số bước của FreeSVC, dùng cho `eval_stats`.
 
+## Tập test HT1 (`scaling/convert_ht1.py`, notebook `05_convert_ht1`)
+
+Convert theo định dạng chung của 4 model, mỗi cặp một clip tham chiếu. Chạy được cả checkpoint phát hành của tác giả.
+
 ## Khác code cũ
 
 Các thay đổi trong `train.py` chỉ bật qua config; config cũ vẫn chạy như trước, trừ F0.
@@ -47,6 +51,9 @@ Các thay đổi trong `train.py` chỉ bật qua config; config cũ vẫn chạ
   bị lặp nhiều. `legacy` giữ hành vi cũ, `speaker` cân bằng đúng theo ca sĩ, `clip` lấy đều theo clip.
 - **`train.snapshot_steps`**: trọng số G ở mỗi 25k bước, ở mốc cùng epoch với run tham chiếu và ở cuối.
 - **`train.deadline_unix`**, **`train.reseed_on_resume`**: dừng đúng giờ; session sau không lặp lại batch của session đầu.
+- **`train.freeze_encoders`**: code gốc gọi `net_g.train()` cho cả hai encoder đóng băng, nên BatchNorm của ECAPA2 và dropout
+  của SPIN vẫn bật, embedding ca sĩ phụ thuộc các clip cùng batch và running stats bị trôi (checkpoint phát hành có thêm
+  khoảng 227.000 lần cập nhật). Bật cờ này thì hai encoder luôn ở eval, giống lúc convert.
 - ECAPA2 đọc từ biến môi trường `FREESVC_ECAPA2` thay cho đường dẫn Kaggle ghi cứng.
 
 ## Đầu ra

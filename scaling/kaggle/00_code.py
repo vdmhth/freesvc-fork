@@ -6,6 +6,7 @@
 
 # %%
 REPO_URL = "https://github.com/vdmhth/freesvc-fork.git"
+RELEASE = True               # tai them checkpoint cua tac gia (0,9 GB), chi can cho 05_convert_ht1
 REF = "main"                 # nhanh hoac tag; run cho paper nen dung tag
 
 # %%
@@ -27,3 +28,12 @@ subprocess.run([sys.executable, "-m", "pip", "wheel", "-q", "--no-deps", "-r", s
                 "-w", str(OUT / "wheels")], check=True)
 print("Python", sys.version.split()[0], "|", len(list((OUT / "wheels").glob("*.whl"))), "wheel")
 subprocess.run([sys.executable, "-m", "scaling.setup_libs", str(OUT / "wheels")], cwd=OUT, check=True)
+
+# %%
+if RELEASE:
+    import hashlib, urllib.request
+    ck = Path("/kaggle/working/freesvc_release/G_00014_0225000.pth")
+    ck.parent.mkdir(exist_ok=True)
+    urllib.request.urlretrieve(f"https://huggingface.co/alefiury/free-svc/resolve/main/{ck.name}", ck)
+    assert hashlib.sha256(ck.read_bytes()).hexdigest() == "0a132e8cb7656b69064fc705c65daf79cda76be1e435de5a6cb6126802f84b1e"
+    print("ok", ck)

@@ -22,6 +22,7 @@ train:
   weighted_batch_speaker_sampling: 1.0
   weighted_batch_lang_sampling: 0.0
 
+  freeze_encoders: true         # ECAPA2 va SPIN luon o eval; false = nhu code goc
   resume_training: false
   reseed_on_resume: true
   deadline_unix: null
