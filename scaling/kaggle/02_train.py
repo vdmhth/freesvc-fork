@@ -48,6 +48,9 @@ def keep_finished(prev, out, max_gb=19.0, next_run_gb=6.5):
 
 
 # %%
+# train.py tu chay bang CPU khi khong co GPU, nen kiem tra truoc
+sh(f"{sys.executable} -c \"import torch; assert torch.cuda.is_available(), 'chua bat GPU cho notebook'; "
+   "print('GPU:', torch.cuda.device_count(), 'x', torch.cuda.get_device_name(0))\"")
 only("splits", "output 01_splits66 cua HQ-SVC")
 prepared = " ".join(map(str, found["prepared"]))
 assert prepared, "chua gan freesvc_24k"
