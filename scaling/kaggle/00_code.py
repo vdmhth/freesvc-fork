@@ -6,7 +6,7 @@
 
 # %%
 REPO_URL = "https://github.com/vdmhth/freesvc-fork.git"
-REF = "lead66-train"         # nhanh hoac tag; run cho paper nen dung tag
+REF = "main"                 # nhanh hoac tag; run cho paper nen dung tag
 
 # %%
 import shutil, subprocess
