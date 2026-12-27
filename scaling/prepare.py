@@ -43,14 +43,23 @@ def find_clips(srcs):
     return out
 
 
-def find_root(top, rels, max_depth=9):
-    """Thu muc nong nhat duoi `top` co chua cac relpath (thu 3 clip rai deu trong danh sach)."""
-    probe = [rels[0], rels[len(rels) // 2], rels[-1]]
-    level = [Path(top)]
+def find_audio(top, rels, max_depth=9):
+    """(thu muc goc, [duong dan that cua tung relpath]). Goc = thu muc nong nhat chua cac relpath (thu 3 clip rai deu).
+
+    Kaggle cam vai ky tu trong ten file, nen dataset co the kem rename_map.csv (old,new tinh tu cho dat file map).
+    clips.tsv va ten wav dau ra van theo ten goc; chi cho doc file moi dung ten da doi.
+    """
+    probe, renamed, level = [rels[0], rels[len(rels) // 2], rels[-1]], {}, [Path(top)]
+    real = lambda p: renamed.get(str(p), p)
     for _ in range(max_depth):
         for d in level:
-            if all((d / r).is_file() for r in probe):
-                return d
+            if (d / "rename_map.csv").is_file():
+                with open(d / "rename_map.csv", encoding="utf-8-sig", newline="") as f:
+                    renamed.update({str(d / r["old"]): d / r["new"] for r in csv.DictReader(f)})
+            if all(real(d / r).is_file() for r in probe):
+                paths = [real(d / r) for r in rels]
+                print(f"audio goc o {d}, {sum(p != d / r for p, r in zip(paths, rels))} clip doc theo rename_map.csv", flush=True)
+                return d, paths
         level = [Path(e.path) for d in level for e in os.scandir(d) if e.is_dir()]
     raise SystemExit(f"khong thay audio goc duoi {top}: can mot thu muc chua {probe[0]}")
 
@@ -246,9 +255,12 @@ def main():
         rows = [c for c in load_clips(a.splits).values() if c["shard"] == a.shard]
         if not rows:
             raise SystemExit(f"clips.tsv khong co clip nao cua shard {a.shard}")
-        root = find_root(a.root, [c["relpath"] for c in rows])
-        print(f"{a.shard}: {len(rows)} clip, audio goc o {root}", flush=True)
-        clips = {wav_rel(c).split("/", 1)[1]: root / c["relpath"] for c in rows}
+        print(f"{a.shard}: {len(rows)} clip", flush=True)
+        _, paths = find_audio(a.root, [c["relpath"] for c in rows])
+        lost = [str(p) for p in paths if not p.is_file()]
+        if lost:
+            raise SystemExit(f"{len(lost)}/{len(rows)} clip khong co file, vi du {lost[:3]}")
+        clips = {wav_rel(c).split("/", 1)[1]: p for c, p in zip(rows, paths)}
         assert len(clips) == len(rows), "hai clip trung ten file"
     if not clips:
         raise SystemExit("khong co clip nao")
