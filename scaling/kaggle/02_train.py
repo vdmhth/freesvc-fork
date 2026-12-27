@@ -11,7 +11,7 @@
 # Nhieu tai khoan thi moi ban sao dat mot `RUNS` rieng, khong trung nhau.
 
 # %%
-RUNS = ["N010", "N100", "F010"]      # roi N025 N050 F025 F050 | N010-s2 N100-s2 | N000 N075 F075
+RUNS = ["N010", "N075", "N100"]      # roi N025 N050, xong cac run N moi toi F va run lap
 STEPS = 100_000                      # HT2: 100k; HT1: 250k
 PILOT = True
 
