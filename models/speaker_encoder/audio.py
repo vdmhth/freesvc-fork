@@ -3,7 +3,6 @@ from models.speaker_encoder.params_data import *
 from pathlib import Path
 from typing import Optional, Union
 import numpy as np
-import webrtcvad
 import librosa
 import struct
 
@@ -74,6 +73,7 @@ def trim_long_silences(wav):
     
     # Perform voice activation detection
     voice_flags = []
+    import webrtcvad                                    # chi can khi cat im lang
     vad = webrtcvad.Vad(mode=3)
     for window_start in range(0, len(wav), samples_per_window):
         window_end = window_start + samples_per_window

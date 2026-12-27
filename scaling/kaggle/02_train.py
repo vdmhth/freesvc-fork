@@ -17,7 +17,6 @@ PILOT = True
 
 # %%
 # <<nb_common>>
-sh(f"{sys.executable} -c 'import hydra, s3prl, pytorch_lightning, librosa, parselmouth'")
 
 # %%
 only("splits", "output 01_splits66 cua HQ-SVC")

@@ -1,5 +1,5 @@
 # Cell chung cua cac notebook offline (make_notebooks.py tu chen vao).
-import glob, json, os, shutil, site, subprocess, sys, time
+import glob, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 T0 = time.time()
@@ -52,6 +52,7 @@ if found["splits"]:
     shutil.copytree(only("splits", "danh sach clip (runs.json)"), REPO / "scaling" / "splits", dirs_exist_ok=True)
 os.chdir(REPO)
 print("commit", (REPO / "COMMIT").read_text().strip())
-sh(f"cp -rn {ckpt.parent}/pysite/* {site.getsitepackages()[0]}/ 2>/dev/null || true")
+assert (REPO / "wheels").is_dir(), "output notebook lay code la ban cu (chua co wheels): chay lai ban moi roi gan lai"
+sh(f"{sys.executable} -m scaling.setup_libs {REPO}/wheels")
 os.environ["FREESVC_ECAPA2"] = str(ckpt / "ecapa2.pt")
 sh(f"{sys.executable} -m scaling.setup_ckpt {ckpt}")
