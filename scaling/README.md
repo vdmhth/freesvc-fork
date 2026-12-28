@@ -31,7 +31,7 @@ Notebook sinh từ các file `.py`: `python scaling/kaggle/make_notebooks.py`.
 
 - Như `scripts/inference_online_spk.py`: F0 cắt ở 800 Hz, giọng đích là trung bình embedding ECAPA2 của các clip
   tham chiếu. Khác: F0 nhân 2^(key/12) theo từng cặp, và nhiễu cố định theo cặp.
-- `--which paper` lấy mốc cùng epoch với run tham chiếu và checkpoint cuối; `all` lấy mọi snapshot.
+- `--which paper` lấy mốc cùng epoch với run tham chiếu và checkpoint cuối; `all` lấy mọi snapshot. Notebook 03_infer lấy thêm mốc 75k ở mọi run (`EXTRA_STEPS`), notebook 04_eval so mốc đó với checkpoint cuối trong `stats/step075k.csv`.
 - `runs.json` ghi kèm chứa số bước của FreeSVC, dùng cho `eval_stats`.
 
 ## Tập test HT1 (`scaling/convert_ht1.py`, notebook `05_convert_ht1`)

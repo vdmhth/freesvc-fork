@@ -15,6 +15,7 @@
 
 # %%
 WHICH = "paper"              # paper: moc cung epoch + checkpoint cuoi | all: moi snapshot
+EXTRA_STEPS = [75_000]       # them cac moc nay cho moi run (Vu chot 28/12/2026) | []: khong them
 REF_MODES = {"popbutfy": "ref20,ref1", "nus48e": "ref20"}
 
 # %%
@@ -29,11 +30,23 @@ runs = [d for d in found["runs"] if d.parent.name == "runs" and (d / "snapshots"
 assert runs, "chua gan output 02_train cua run HT2 nao"
 print("run:", *runs, sep="\n  ")
 have = {}                                        # run -> {buoc can cham: da co snapshot chua}
-for d in runs:
+PICK = Path("/tmp/freesvc_pick")                 # moi run chi gom cac snapshot can cham (link, khong chep)
+shutil.rmtree(PICK, ignore_errors=True)
+picked = []
+for n, d in enumerate(runs):
     i = json.loads((d / "run_info.json").read_text())
-    for s in sorted({i["epoch_matched_step"], i["steps"]}):
-        ok = (d / "snapshots" / f"G_{s:07d}.pth").exists()
-        have.setdefault(i["run"], {})[s] = ok or have.get(i["run"], {}).get(s, False)
+    bad = set(EXTRA_STEPS) - set(i["snapshot_steps"])
+    assert not bad, f"{i['run']}: khong luu snapshot o buoc {sorted(bad)}, chi co {i['snapshot_steps']}"
+    want = set(i["snapshot_steps"]) if WHICH == "all" else {i["epoch_matched_step"], i["steps"], *EXTRA_STEPS}
+    p = PICK / str(n) / i["run"]
+    (p / "snapshots").mkdir(parents=True)
+    shutil.copy2(d / "run_info.json", p / "run_info.json")
+    for s in sorted(want):
+        f = d / "snapshots" / f"G_{s:07d}.pth"
+        have.setdefault(i["run"], {})[s] = f.exists() or have.get(i["run"], {}).get(s, False)
+        if f.exists():
+            (p / "snapshots" / f.name).symlink_to(f)
+    picked.append(p)
 for r, v in sorted(have.items()):
     print(f"  {r}:", ", ".join(f"buoc {s} {'co' if ok else 'CHUA CO, de dot sau'}" for s, ok in v.items()))
 one = lambda p: (sorted(glob.glob(f"{INPUT}/**/{p}", recursive=True)) or [None])[0]
@@ -50,7 +63,7 @@ for corpus, folder in (("popbutfy", "eval_pairs"), ("nus48e", "eval_pairs_nus48e
         cmd += f" --pack {Path(pack).parent} --pb_root {pb}"
     old = [str(Path(p).parent) for p in glob.glob(f"{INPUT}/**/freesvc_eval/{corpus}/infer/infer_meta.json", recursive=True)]
     out = WORK / "freesvc_eval" / corpus / "infer"
-    sh(f"{cmd} --runs {' '.join(map(str, runs))} --which {WHICH} --ref_modes {REF_MODES[corpus]} "
+    sh(f"{cmd} --runs {' '.join(map(str, picked))} --which all --ref_modes {REF_MODES[corpus]} "
        f"--skip_from {' '.join(old)} --out {out} --deadline_unix {T0 + 11 * 3600} --max_gb 9")
     states[corpus] = json.loads((out / "STATUS.json").read_text())["state"]
 assert states, "chua gan output 05 nao"
